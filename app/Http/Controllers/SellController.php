@@ -1410,7 +1410,23 @@ class SellController extends Controller
 
             foreach ($transaction->sell_lines as $line) {
 
-                if (empty($line->unit_price_usd)) {
+                if ((float) $line->unit_price_usd <= 0) {
+
+                    $cantidad = (float) $line->quantity;
+
+                    $precioFinal = (float) $line->unit_price_inc_tax;
+                    $precioNeto = (float) $line->unit_price;
+
+                    $totalFinal += round($precioFinal * $cantidad, 2);
+
+                    if ($line->tax_id == 1) {
+                        $iva21 += round($precioNeto * $cantidad, 2);
+                    } elseif ($line->tax_id == 2) {
+                        $iva10 += round($precioNeto * $cantidad, 2);
+                    } elseif ($line->tax_id == 3) {
+                        $iva27 += round($precioNeto * $cantidad, 2);
+                    }
+
                     continue;
                 }
 
