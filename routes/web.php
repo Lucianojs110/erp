@@ -350,6 +350,6 @@ Route::middleware(['IsInstalled', 'auth', 'SetSessionData', 'language', 'timezon
     Route::get('/business/usd-exchange-rate/status/{trackingId}', 'BusinessController@usdExchangeRateStatus')->name('business.usd-exchange-rate-status');
     Route::post(
         '/sells/{id}/update-usd-prices',
-        'SellController@updateUsdPrices'
+        'SellController@sell_return'
     )->name('sells.updateUsdPrices');
 });

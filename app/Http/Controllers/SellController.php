@@ -361,6 +361,21 @@ class SellController extends Controller
                             <li><a href="' . action('SellPosController@showInvoiceUrl', [$row->id]) . '" class="view_invoice_url"><i class="fa fa-external-link"></i> ' . __("lang_v1.view_invoice_url") . '</a></li>';
                         }
 
+                        // Imprimir comprobante de devolución
+                        if (
+                            !empty($row->return_exists) &&
+                            !empty($row->return_transaction_id) &&
+                            (auth()->user()->can("sell.view") ||
+                                auth()->user()->can("direct_sell.access"))
+                        ) {
+                            $html .= '<li>
+        <a href="#" class="print-invoice"
+            data-href="' . action('SellReturnController@printInvoice', [$row->return_transaction_id]) . '">
+            <i class="fa fa-print"></i> Imprimir devolución
+        </a>
+    </li>';
+                        }
+
                         if (auth()->user()->can("send_notification")) {
                             $html .= '<li><a href="#" data-href="' . action('NotificationController@getTemplate', ["transaction_id" => $row->id, "template_for" => "new_sale"]) . '" class="btn-modal" data-container=".view_modal"><i class="fa fa-envelope" aria-hidden="true"></i>' . __("lang_v1.new_sale_notification") . '</a></li>';
                         }
