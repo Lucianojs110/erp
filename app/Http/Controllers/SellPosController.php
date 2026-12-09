@@ -546,6 +546,7 @@ class SellPosController extends Controller
                 $transaction->load('sell_lines');
 
                 foreach ($transaction->sell_lines as $line) {
+
                     if (!empty($line->parent_sell_line_id)) {
                         continue;
                     }
@@ -558,11 +559,57 @@ class SellPosController extends Controller
                         continue;
                     }
 
-                    $unitPriceUsd = (float) $variation->default_purchase_price_usd;
+                    // Precio base USD configurado en el producto.
+                    $precioBaseUsd = (float) $variation->default_purchase_price_usd;
 
-                    $line->unit_price_usd = $unitPriceUsd;
+                    // Mantener el comportamiento de productos sin precio USD.
+                    if ($precioBaseUsd <= 0) {
+                        $line->unit_price_usd = 0;
+                        $line->line_total_usd = 0;
+                        $line->save();
+
+                        continue;
+                    }
+
+                    // Margen de ganancia del producto.
+                    $margen = (float) ($variation->profit_percent ?? 0);
+
+                    $factorMargen = 1 + ($margen / 100);
+
+                    if ($factorMargen <= 0 || $cotizacion <= 0) {
+                        throw new \Exception(
+                            'Margen o cotización inválida para calcular el precio USD.'
+                        );
+                    }
+
+                    // Precio real de venta con IVA.
+                    $precioFinal = (float) $line->unit_price_inc_tax;
+
+                    // Coeficiente de IVA.
+                    $coeficiente = 1;
+
+                    if ($line->tax_id == 1) {
+                        $coeficiente = 1.21;
+                    } elseif ($line->tax_id == 2) {
+                        $coeficiente = 1.105;
+                    } elseif ($line->tax_id == 3) {
+                        $coeficiente = 1.27;
+                    }
+
+                    // Quitar IVA.
+                    $precioNeto = $precioFinal / $coeficiente;
+
+                    // Quitar margen de ganancia.
+                    $precioBasePesos = $precioNeto / $factorMargen;
+
+                    // Convertir el precio base real a dólares.
+                    $unitPriceUsd = $precioBasePesos / $cotizacion;
+
+                    // Guardar referencia USD de la venta.
+                    $line->unit_price_usd = round($unitPriceUsd, 8);
+
                     $line->line_total_usd = round(
-                        $unitPriceUsd * $line->quantity,
+                        $line->unit_price_usd * (float) $line->quantity,
                         4
                     );
 
@@ -1449,34 +1496,24 @@ class SellPosController extends Controller
                 );
 
             /*
-        |--------------------------------------------------------------------------
-        | Guardar cotización y datos USD
-        |--------------------------------------------------------------------------
-        */
+|--------------------------------------------------------------------------
+| Guardar cotización y datos USD
+|--------------------------------------------------------------------------
+*/
 
-            $businessModel =
-                Business::findOrFail($business_id);
+            $businessModel = Business::findOrFail($business_id);
 
-            $cotizacion =
-                (float) $businessModel->usd_exchange_rate;
+            $cotizacion = (float) $businessModel->usd_exchange_rate;
 
             if ($cotizacion <= 0) {
-                $cotizacion = 1;
+                throw new \Exception('La cotización del dólar no es válida.');
             }
 
-            $transaction->exchange_rate =
-                $cotizacion;
-
-            $transaction->exchange_rate_updated_at =
-                now();
+            $transaction->exchange_rate = $cotizacion;
+            $transaction->exchange_rate_updated_at = now();
 
             $transaction->save();
 
-            /*
-         * fresh() es importante.
-         * Necesitamos las líneas como quedaron realmente después
-         * de createOrUpdateSellLines().
-         */
             $transaction->load('sell_lines');
 
             foreach ($transaction->sell_lines as $line) {
@@ -1485,31 +1522,68 @@ class SellPosController extends Controller
                     continue;
                 }
 
-                $variation =
-                    DB::table('variations')
-                    ->where(
-                        'id',
-                        $line->variation_id
-                    )
+                $variation = DB::table('variations')
+                    ->where('id', $line->variation_id)
                     ->first();
 
                 if (!$variation) {
                     continue;
                 }
 
-                $unitPriceUsd =
-                    (float)
-                    $variation->default_purchase_price_usd;
+                // Precio base USD configurado en el producto.
+                $precioBaseUsd = (float) $variation->default_purchase_price_usd;
 
-                $line->unit_price_usd =
-                    $unitPriceUsd;
+                // Los productos sin precio USD no se actualizan.
+                if ($precioBaseUsd <= 0) {
 
-                $line->line_total_usd =
-                    round(
-                        $unitPriceUsd *
-                            (float) $line->quantity,
-                        4
+                    $line->unit_price_usd = 0;
+                    $line->line_total_usd = 0;
+
+                    $line->save();
+
+                    continue;
+                }
+
+                // Margen de ganancia del producto.
+                $margen = (float) ($variation->profit_percent ?? 0);
+
+                $factorMargen = 1 + ($margen / 100);
+
+                if ($factorMargen <= 0) {
+                    throw new \Exception(
+                        'Margen inválido para la variación ' . $line->variation_id
                     );
+                }
+
+                // Precio real de venta con IVA.
+                $precioFinal = (float) $line->unit_price_inc_tax;
+
+                // Coeficiente de IVA.
+                $coeficiente = 1;
+
+                if ($line->tax_id == 1) {
+                    $coeficiente = 1.21;
+                } elseif ($line->tax_id == 2) {
+                    $coeficiente = 1.105;
+                } elseif ($line->tax_id == 3) {
+                    $coeficiente = 1.27;
+                }
+
+                // Quitar IVA.
+                $precioNeto = $precioFinal / $coeficiente;
+
+                // Quitar margen de ganancia.
+                $precioBasePesos = $precioNeto / $factorMargen;
+
+                // Calcular referencia real en USD.
+                $unitPriceUsd = $precioBasePesos / $cotizacion;
+
+                $line->unit_price_usd = round($unitPriceUsd, 8);
+
+                $line->line_total_usd = round(
+                    $line->unit_price_usd * (float) $line->quantity,
+                    4
+                );
 
                 $line->save();
             }
