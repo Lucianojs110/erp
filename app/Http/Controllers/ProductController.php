@@ -692,7 +692,13 @@ class ProductController extends Controller
                         null;
                 }
 
+                $usdChanged = $variation->isDirty('default_purchase_price_usd');
+
                 $variation->save();
+
+                if ($usdChanged) {
+                    $this->updateDueSalesUsdPrice($business_id, $variation);
+                }
             } elseif ($product->type == 'variable') {
                 /*
              * Producto variable.
@@ -2357,9 +2363,6 @@ class ProductController extends Controller
 
     public function selectionUpdate(Request $request)
     {
-
-
-
         if (!auth()->user()->can('product.update')) {
             abort(403, 'Unauthorized action.');
         }
@@ -2389,10 +2392,19 @@ class ProductController extends Controller
             : (float) $request->input('fixed-value');
 
         try {
-            DB::transaction(function () use ($business_id, $ids, $type, $increment) {
+
+            DB::transaction(function () use (
+                $business_id,
+                $ids,
+                $type,
+                $increment
+            ) {
 
                 $variations = Variation::with(['product.product_tax'])
-                    ->whereHas('product', function ($query) use ($business_id, $ids) {
+                    ->whereHas('product', function ($query) use (
+                        $business_id,
+                        $ids
+                    ) {
                         $query->where('business_id', $business_id)
                             ->whereIn('id', $ids);
                     })
@@ -2418,13 +2430,12 @@ class ProductController extends Controller
                         (float) $variation->default_purchase_price_usd > 0
                     ) {
 
-                        $old_usd_cost = (float) $variation->default_purchase_price_usd;
-                        $old_peso_cost = (float) $variation->default_purchase_price;
+                        $old_usd_cost = (float)
+                        $variation->default_purchase_price_usd;
 
-                        /*
-                     * Calculamos la cotizacion implícita actual.
-                     * Así conservamos la misma cotizacion al actualizar.
-                     */
+                        $old_peso_cost = (float)
+                        $variation->default_purchase_price;
+
                         if ($old_peso_cost <= 0) {
                             throw new \RuntimeException(
                                 'El producto ' . $product->name .
@@ -2432,40 +2443,57 @@ class ProductController extends Controller
                             );
                         }
 
+                        /*
+                     * Conservamos la cotización utilizada
+                     * actualmente por el producto.
+                     */
                         $exchange_rate = $old_peso_cost / $old_usd_cost;
 
                         if ($type === 'percentage') {
-                            $new_usd_cost = $old_usd_cost * (1 + $increment / 100);
+
+                            $new_usd_cost = $old_usd_cost *
+                                (1 + $increment / 100);
                         } else {
-                            /*
-                         * Para productos USD, el incremento fijo
-                         * se interpreta en dolares.
-                         */
+
                             $new_usd_cost = $old_usd_cost + $increment;
                         }
 
                         $new_usd_cost = round($new_usd_cost, 4);
+
+                        if ($new_usd_cost <= 0) {
+                            throw new \RuntimeException(
+                                'El nuevo costo USD debe ser mayor que cero.'
+                            );
+                        }
 
                         $new_peso_cost = round(
                             $new_usd_cost * $exchange_rate,
                             4
                         );
 
-                        $profit_percent = (float) $variation->profit_percent;
+                        $profit_percent = (float)
+                        $variation->profit_percent;
 
                         $new_sell_price = round(
-                            $new_peso_cost * (1 + $profit_percent / 100),
+                            $new_peso_cost *
+                                (1 + $profit_percent / 100),
                             4
                         );
 
-                        $variation->default_purchase_price_usd = $new_usd_cost;
-                        $variation->default_purchase_price = $new_peso_cost;
+                        $variation->default_purchase_price_usd =
+                            $new_usd_cost;
+
+                        $variation->default_purchase_price =
+                            $new_peso_cost;
+
                         $variation->dpp_inc_tax = round(
                             $new_peso_cost * $tax_multiplier,
                             4
                         );
 
-                        $variation->default_sell_price = $new_sell_price;
+                        $variation->default_sell_price =
+                            $new_sell_price;
+
                         $variation->sell_price_inc_tax = round(
                             $new_sell_price * $tax_multiplier,
                             4
@@ -2474,17 +2502,19 @@ class ProductController extends Controller
 
                         /*
                      * PRODUCTOS TRADICIONALES EN PESOS
-                     * Conservamos el comportamiento de actualizar
-                     * directamente el precio de venta.
                      */
 
-                        $old_final_price = (float) $variation->sell_price_inc_tax;
+                        $old_final_price = (float)
+                        $variation->sell_price_inc_tax;
 
                         if ($type === 'percentage') {
+
                             $new_final_price = $old_final_price *
                                 (1 + $increment / 100);
                         } else {
-                            $new_final_price = $old_final_price + $increment;
+
+                            $new_final_price = $old_final_price +
+                                $increment;
                         }
 
                         $variation->sell_price_inc_tax = round(
@@ -2496,13 +2526,28 @@ class ProductController extends Controller
                             $new_final_price / $tax_multiplier,
                             4
                         );
-
-                        /*
-                     * No modificamos el costo de compra en pesos.
-                     */
                     }
 
+                    /*
+                 * Detectar si se modificó el precio base USD.
+                 */
+                    $usdChanged = $variation->isDirty(
+                        'default_purchase_price_usd'
+                    );
+
                     $variation->save();
+
+                    /*
+                 * Actualizar referencias USD de las
+                 * ventas pendientes de cobro.
+                 */
+                    if ($usdChanged) {
+
+                        $this->updateDueSalesUsdPrice(
+                            $business_id,
+                            $variation
+                        );
+                    }
                 }
             });
 
@@ -2513,7 +2558,8 @@ class ProductController extends Controller
         } catch (\Exception $e) {
 
             Log::emergency(
-                'Error en selectionUpdate. File:' . $e->getFile() .
+                'Error en selectionUpdate. File:' .
+                    $e->getFile() .
                     ' Line:' . $e->getLine() .
                     ' Message:' . $e->getMessage()
             );
@@ -2567,6 +2613,7 @@ class ProductController extends Controller
         ]);
 
         $increment = (float) $request->input('increment-percent');
+
         $multiplier = 1 + ($increment / 100);
 
         try {
@@ -2587,6 +2634,7 @@ class ProductController extends Controller
                         $business_id,
                         $filters
                     ) {
+
                         $query->where('business_id', $business_id);
 
                         if (!empty($filters['brand_id'])) {
@@ -2638,11 +2686,8 @@ class ProductController extends Controller
                         $old_peso_cost = (float)
                         $variation->default_purchase_price;
 
-                        /*
-                     * Conservamos la cotizacion utilizada
-                     * actualmente por el producto.
-                     */
                         if ($old_peso_cost <= 0) {
+
                             throw new \RuntimeException(
                                 'El producto ' . $product->name .
                                     ' tiene costo USD pero no tiene ' .
@@ -2650,15 +2695,25 @@ class ProductController extends Controller
                             );
                         }
 
+                        /*
+                     * Conservamos la cotización actual
+                     * utilizada por el producto.
+                     */
                         $exchange_rate = $old_peso_cost / $old_usd_cost;
 
                         /*
-                     * Aumentamos el costo en dolares.
+                     * Nuevo costo base en dólares.
                      */
                         $new_usd_cost = round(
                             $old_usd_cost * $multiplier,
                             4
                         );
+
+                        if ($new_usd_cost <= 0) {
+                            throw new \RuntimeException(
+                                'El nuevo costo USD debe ser mayor que cero.'
+                            );
+                        }
 
                         /*
                      * Recalculamos el costo en pesos.
@@ -2669,7 +2724,7 @@ class ProductController extends Controller
                         );
 
                         /*
-                     * Conservamos el porcentaje de ganancia.
+                     * Conservamos el margen de ganancia.
                      */
                         $profit_percent = (float)
                         $variation->profit_percent;
@@ -2681,7 +2736,7 @@ class ProductController extends Controller
                         );
 
                         /*
-                     * Guardamos los nuevos valores.
+                     * Guardamos los nuevos precios.
                      */
                         $variation->default_purchase_price_usd =
                             $new_usd_cost;
@@ -2707,9 +2762,6 @@ class ProductController extends Controller
 
                         /*
                      * PRODUCTOS TRADICIONALES EN PESOS
-                     *
-                     * Aumentamos solamente el precio
-                     * de venta, como hacia el metodo original.
                      */
 
                         $variation->default_sell_price = round(
@@ -2724,14 +2776,29 @@ class ProductController extends Controller
                             4
                         );
 
-                        /*
-                     * No modificamos los costos de compra.
-                     */
-
                         $updated_pesos++;
                     }
 
+                    /*
+                 * Detectar cambios en el precio base USD.
+                 */
+                    $usdChanged = $variation->isDirty(
+                        'default_purchase_price_usd'
+                    );
+
                     $variation->save();
+
+                    /*
+                 * Actualizar referencias USD de las
+                 * ventas pendientes de cobro.
+                 */
+                    if ($usdChanged) {
+
+                        $this->updateDueSalesUsdPrice(
+                            $business_id,
+                            $variation
+                        );
+                    }
                 }
             });
 
@@ -2758,5 +2825,185 @@ class ProductController extends Controller
         }
 
         return redirect('products')->with('status', $output);
+    }
+    private function updateDueSalesUsdPrice($business_id, $variation)
+    {
+        $usd = (float) $variation->default_purchase_price_usd;
+
+        // No modificar productos no dolarizados.
+        if ($usd <= 0) {
+            return;
+        }
+
+        $business = Business::findOrFail($business_id);
+
+        $exchangeRate = (float) $business->usd_exchange_rate;
+
+        if ($exchangeRate <= 0) {
+            throw new \RuntimeException(
+                'La cotización del dólar no es válida.'
+            );
+        }
+
+        $margen = (float) $variation->profit_percent;
+
+        // Precio unitario neto en pesos.
+        $precioNeto = round(
+            $usd * $exchangeRate * (1 + $margen / 100),
+            2
+        );
+
+        // Buscar líneas pendientes del producto actualizado.
+        $lines = DB::table('transaction_sell_lines as tsl')
+            ->join(
+                'transactions as t',
+                't.id',
+                '=',
+                'tsl.transaction_id'
+            )
+            ->where('t.business_id', $business_id)
+            ->where('t.type', 'sell')
+            ->where('t.status', 'final')
+            ->whereIn('t.payment_status', ['due', 'partial'])
+            ->where(function ($query) {
+                $query->whereNull('t.cae')
+                    ->orWhere('t.cae', '');
+            })
+            ->where('tsl.variation_id', $variation->id)
+            ->whereNull('tsl.parent_sell_line_id')
+            ->where('tsl.unit_price_usd', '>', 0)
+            ->select('tsl.*')
+            ->lockForUpdate()
+            ->get();
+
+        $transactionIds = [];
+
+        foreach ($lines as $line) {
+
+            $coeficiente = 1;
+
+            if ($line->tax_id == 1) {
+                $coeficiente = 1.21;
+            } elseif ($line->tax_id == 2) {
+                $coeficiente = 1.105;
+            } elseif ($line->tax_id == 3) {
+                $coeficiente = 1.27;
+            }
+
+            $precioFinal = round(
+                $precioNeto * $coeficiente,
+                2
+            );
+
+            $itemTax = round(
+                $precioFinal - $precioNeto,
+                2
+            );
+
+            DB::table('transaction_sell_lines')
+                ->where('id', $line->id)
+                ->update([
+                    'unit_price_usd' => $usd,
+
+                    'line_total_usd' => round(
+                        $usd * (float) $line->quantity,
+                        8
+                    ),
+
+                    'unit_price_before_discount' => $precioFinal,
+                    'unit_price' => $precioNeto,
+                    'unit_price_inc_tax' => $precioFinal,
+                    'item_tax' => $itemTax,
+                    'updated_at' => now(),
+                ]);
+
+            $transactionIds[] = $line->transaction_id;
+        }
+
+        /*
+     * Recalcular los totales de las ventas afectadas.
+     */
+        $transactionIds = array_unique($transactionIds);
+
+        foreach ($transactionIds as $transactionId) {
+
+            $transaction = DB::table('transactions')
+                ->where('id', $transactionId)
+                ->where('business_id', $business_id)
+                ->lockForUpdate()
+                ->first();
+
+            /*
+         * Evitar recalcular incorrectamente ventas con
+         * descuentos generales o devoluciones.
+         */
+            $sellLines = DB::table('transaction_sell_lines')
+                ->where('transaction_id', $transactionId)
+                ->whereNull('parent_sell_line_id')
+                ->get();
+
+            if (
+                (float) $transaction->discount_amount != 0 ||
+                (float) $transaction->shipping_charges != 0
+            ) {
+                throw new \RuntimeException(
+                    'La venta ' . $transaction->invoice_no .
+                        ' tiene descuentos o cargos adicionales.'
+                );
+            }
+
+            $totalFinal = 0;
+            $iva21 = 0;
+            $iva10 = 0;
+            $iva27 = 0;
+
+            foreach ($sellLines as $sellLine) {
+
+                if (
+                    (float) $sellLine->quantity_returned != 0 ||
+                    (float) $sellLine->line_discount_amount != 0
+                ) {
+                    throw new \RuntimeException(
+                        'La venta ' . $transaction->invoice_no .
+                            ' tiene devoluciones o descuentos por línea.'
+                    );
+                }
+
+                $cantidad = (float) $sellLine->quantity;
+
+                $subtotalFinal = round(
+                    (float) $sellLine->unit_price_inc_tax *
+                        $cantidad,
+                    2
+                );
+
+                $subtotalNeto = round(
+                    (float) $sellLine->unit_price *
+                        $cantidad,
+                    2
+                );
+
+                $totalFinal += $subtotalFinal;
+
+                if ($sellLine->tax_id == 1) {
+                    $iva21 += $subtotalNeto;
+                } elseif ($sellLine->tax_id == 2) {
+                    $iva10 += $subtotalNeto;
+                } elseif ($sellLine->tax_id == 3) {
+                    $iva27 += $subtotalNeto;
+                }
+            }
+
+            DB::table('transactions')
+                ->where('id', $transactionId)
+                ->update([
+                    'final_total' => round($totalFinal, 2),
+                    'total_before_tax' => round($totalFinal, 2),
+                    'iva21' => round($iva21, 2),
+                    'iva10' => round($iva10, 2),
+                    'iva27' => round($iva27, 2),
+                    'updated_at' => now(),
+                ]);
+        }
     }
 }
