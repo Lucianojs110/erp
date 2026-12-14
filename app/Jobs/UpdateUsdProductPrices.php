@@ -482,17 +482,32 @@ class UpdateUsdProductPrices implements ShouldQueue
                         foreach ($transaction->sell_lines as $line) {
 
                             /*
-                         * Si la línea no está dolarizada,
-                         * conserva el precio que ya tenía.
-                         */
-                            if (empty($line->unit_price_usd)) {
+ * Si la línea no está dolarizada,
+ * conserva sus precios originales en pesos.
+ */
+                            if ((float) $line->unit_price_usd <= 0) {
 
                                 $cantidad = (float) $line->quantity;
-                                $subtotalFinal =
-                                    (float) $line->unit_price_inc_tax *
-                                    $cantidad;
+
+                                $subtotalFinal = round(
+                                    (float) $line->unit_price_inc_tax * $cantidad,
+                                    2
+                                );
+
+                                $subtotalNeto = round(
+                                    (float) $line->unit_price * $cantidad,
+                                    2
+                                );
 
                                 $totalFinal += $subtotalFinal;
+
+                                if ($line->tax_id == 1) {
+                                    $iva21 += $subtotalNeto;
+                                } elseif ($line->tax_id == 2) {
+                                    $iva10 += $subtotalNeto;
+                                } elseif ($line->tax_id == 3) {
+                                    $iva27 += $subtotalNeto;
+                                }
 
                                 continue;
                             }
